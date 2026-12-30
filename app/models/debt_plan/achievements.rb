@@ -32,7 +32,7 @@ class DebtPlan::Achievements
     end
     goal = @plan.emergency_fund_goal
     if goal && goal.target_amount.to_d.positive?
-      percent = goal.current_balance.amount.to_d / goal.target_amount.to_d * 100
+      percent = goal.current_balance.to_d / goal.target_amount.to_d * 100
       [ 25, 50, 75, 100 ].each do |threshold|
         record("emergency_fund", "emergency_fund:#{threshold}", payload: { percent: threshold }) if percent >= threshold
       end

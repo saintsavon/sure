@@ -5,10 +5,12 @@ class DebtPlan::Tracker
     @on = on
   end
 
+  # An auto-matched payment keeps its standard kind until someone confirms it,
+  # but the debt was still paid, so the match counts on its own.
   def payments(entry, from: @on.beginning_of_month, to: @on)
-    transaction_entries(entry, from:, to:)
-      .where("entries.amount < 0")
-      .where(transactions: { kind: %w[funds_movement cc_payment loan_payment] })
+    credits = transaction_entries(entry, from:, to:).where("entries.amount < 0")
+    credits.where(transactions: { kind: %w[funds_movement cc_payment loan_payment] })
+      .or(credits.where(transactions: { id: Transfer.select(:inflow_transaction_id) }))
       .sum("-entries.amount")
   end
 

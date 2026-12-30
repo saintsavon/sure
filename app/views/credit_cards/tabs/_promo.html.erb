@@ -1,0 +1,46 @@
+<%# locals: (card:) %>
+
+<% if card.promo? %>
+  <div class="bg-container shadow-border-xs rounded-xl mb-2 p-4">
+    <div class="flex items-center justify-between gap-2 mb-3">
+      <h3 class="font-medium text-primary"><%= t("credit_cards.tabs.overview.promo_title") %></h3>
+      <%= render "shared/badge", color: (card.promo_expiring_soon? ? "warning" : nil) do %>
+        <%= card.promo_active? ?
+              t("credit_cards.tabs.overview.promo_days_left", count: card.promo_days_remaining) :
+              t("credit_cards.tabs.overview.promo_expired") %>
+      <% end %>
+    </div>
+
+    <div class="grid grid-cols-3 gap-2">
+      <%= summary_card title: t("credit_cards.tabs.overview.promo_rate") do %>
+        <%= number_to_percentage(card.promo_apr, precision: 2) %>
+      <% end %>
+
+      <%= summary_card title: t("credit_cards.tabs.overview.promo_balance") do %>
+        <%= format_money(card.promo_balance_money) || t("credit_cards.tabs.overview.unknown") %>
+      <% end %>
+
+      <%= summary_card title: t("credit_cards.tabs.overview.promo_ends_on") do %>
+        <%= l(card.promo_ends_on, format: :long) %>
+      <% end %>
+
+      <%= summary_card title: t("credit_cards.tabs.overview.promo_monthly_payoff") do %>
+        <%= format_money(card.promo_monthly_payoff) || t("credit_cards.tabs.overview.unknown") %>
+      <% end %>
+
+      <%= summary_card title: t("credit_cards.tabs.overview.promo_reset_cost") do %>
+        <%= format_money(card.promo_reset_monthly_interest) || t("credit_cards.tabs.overview.unknown") %>
+      <% end %>
+
+      <%= summary_card title: t("credit_cards.tabs.overview.promo_starts_on") do %>
+        <%= card.promo_starts_on ? l(card.promo_starts_on, format: :long) : t("credit_cards.tabs.overview.unknown") %>
+      <% end %>
+    </div>
+
+    <% if card.promo_deferred_interest? && (deferred_interest_due = card.promo_deferred_interest_due) %>
+      <p class="text-xs text-warning mt-3">
+        <%= t("credit_cards.tabs.overview.deferred_interest_warning", amount: format_money(deferred_interest_due)) %>
+      </p>
+    <% end %>
+  </div>
+<% end %>

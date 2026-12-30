@@ -14,7 +14,6 @@ class LogtailTest < ActiveSupport::TestCase
   end
 
   private
-
     def assert_safe_request_logging(logger_class)
       output = StringIO.new
       logger = logger_class.new(output)

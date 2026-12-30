@@ -102,6 +102,20 @@ class Assistant::Function::GetBudgetTest < ActiveSupport::TestCase
     assert_equal target, month[:period][:start_date]
   end
 
+  test "does not leak another family member's personal budget in trend months" do
+    @family.update!(personal_budgets: true)
+    prior_start = Date.current.beginning_of_month << 1
+
+    other_budget = Budget.find_or_bootstrap(@family, start_date: prior_start, user: users(:family_member))
+    other_bc = other_budget.budget_categories.find { |bc| bc.category == categories(:food_and_drink) }
+    other_bc.update!(budgeted_spending: 12345)
+
+    result = @function.call("prior_months" => 1)
+
+    assert_equal 1, result[:months].length, "another member's personal budget must not surface as a trend month"
+    assert_equal 1, result[:months_unavailable]
+  end
+
   test "raises on invalid month format" do
     assert_raises(Assistant::Error) do
       @function.call("month" => "not-a-month")
@@ -138,6 +152,15 @@ class Assistant::Function::GetBudgetTest < ActiveSupport::TestCase
     assert_equal "over_budget", food[:status]
   end
 
+  test "category status is near_limit when spending outside bills fills the line" do
+    assert_equal "near_limit", food_status(spent: 95, bills_paid: 0)
+  end
+
+  # Bills paid early fill the line without using anything up.
+  test "category status is on_track when bills fill the line" do
+    assert_equal "on_track", food_status(spent: 95, bills_paid: 95)
+  end
+
   test "suggested_daily_spending omitted on non-current months" do
     target = Date.current.beginning_of_month << 1
     result = @function.call("month" => target.strftime("%Y-%m"))
@@ -168,4 +191,14 @@ class Assistant::Function::GetBudgetTest < ActiveSupport::TestCase
       assert totals.key?(key), "totals should include #{key}"
     end
   end
+
+  private
+    def food_status(spent:, bills_paid:)
+      budget = Budget.find_or_bootstrap(@family, start_date: Date.current.beginning_of_month, user: @user)
+      budget.budget_categories.find { |bc| bc.category == categories(:food_and_drink) }.update!(budgeted_spending: 100)
+      BudgetCategory.any_instance.stubs(:actual_spending).returns(spent)
+      BudgetCategory.any_instance.stubs(:bills_paid).returns(bills_paid)
+
+      @function.call({})[:months].first[:categories].find { |c| c[:name] == "Food & Drink" }[:status]
+    end
 end

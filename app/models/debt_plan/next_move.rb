@@ -16,10 +16,13 @@ class DebtPlan::NextMove
     @available_cash = accessible_cash.sum { |account| [ account.balance.to_d, 0 ].max }
     entries = plan.visible_entries(user).reject { |entry| entry.role == "excluded" }
     debt_ids = entries.map(&:account_id)
-    bills = plan.family.recurring_transactions.bills.accessible_by(user)
-      .where(next_expected_date: on..next_payday).to_a
+    bills = plan.family.recurring_transactions.active.accessible_by(user)
+      .where("recurring_transactions.amount > 0 OR destination_account_id IS NOT NULL")
+      .includes(:recurring_occurrences)
       .reject { |bill| debt_ids.include?(bill.account_id) }
-    bill_amount = bills.sum { |bill| [ bill.display_amount.to_d, 0 ].max }
+      .index_with { |bill| next_due_on(bill) }
+      .select { |_, due_on| due_on&.between?(on, next_payday) }
+    bill_amount = bills.keys.sum { |bill| expected_amount(bill) }
     tracker = DebtPlan::Tracker.new(plan, user:, on:)
     minimums = entries.sum do |entry|
       next 0 unless entry.payment_due_day
@@ -27,9 +30,8 @@ class DebtPlan::NextMove
       due = tracker.next_due_date(entry)
       next 0 unless due <= next_payday
 
-      scheduled = bills.sum do |bill|
-        bill.destination_account_id == entry.account_id && bill.next_expected_date <= due ?
-          [ bill.display_amount.to_d, 0 ].max : 0
+      scheduled = bills.sum do |bill, due_on|
+        bill.destination_account_id == entry.account_id && due_on <= due ? expected_amount(bill) : 0
       end
       [ entry.minimum_payment.to_d - tracker.payments_for_due(entry, due:, to: on) - scheduled, 0 ].max
     end
@@ -56,6 +58,19 @@ class DebtPlan::NextMove
   end
 
   private
+    # Occurrences are the schedule; next_expected_date can go stale once a bill
+    # is settled by hand, so it only stands in when none exist yet.
+    def next_due_on(bill)
+      return bill.next_expected_date if bill.recurring_occurrences.empty?
+
+      bill.recurring_occurrences.select(&:scheduled?).map(&:effective_due_on).select { |date| date >= @on }.min
+    end
+
+    def expected_amount(bill)
+      amount = bill.manual? && bill.expected_amount_avg.present? ? bill.expected_amount_avg : bill.amount
+      [ amount.to_d, 0 ].max
+    end
+
     def calculate_next_payday
       anchor = @plan.payday_anchor_on
       return nil unless anchor

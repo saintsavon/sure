@@ -17,6 +17,23 @@ class BrexItem::SyncerTest < ActiveSupport::TestCase
     @syncer.perform_sync(sync)
   end
 
+  test "a failed sync reaches Sentry once, without the safe error carrying it as its cause" do
+    error = StandardError.new("raw provider failure")
+    BrexItem.any_instance.stubs(:import_latest_brex_data).raises(error)
+    sync = Sync.create!(syncable: @brex_item)
+    captured = []
+
+    Sentry.stub(:capture_exception, ->(exception, *) { captured << exception }) do
+      sync.perform
+    end
+
+    safe_errors = captured.grep(BrexItem::Syncer::SafeSyncError)
+    assert_equal 1, safe_errors.size
+    assert_nil safe_errors.first.cause
+    assert_equal 1, captured.flat_map { |exception| exception_chain(exception) }.count { |exception| exception.equal?(error) }
+    assert_equal I18n.t("brex_items.syncer.failed"), sync.reload.error
+  end
+
   test "records localized setup status text and counts" do
     window_start_date = Date.new(2026, 2, 1)
     sync = recording_sync(window_start_date: window_start_date)
@@ -98,7 +115,45 @@ class BrexItem::SyncerTest < ActiveSupport::TestCase
     assert_equal I18n.t("brex_items.syncer.credentials_invalid"), error.message
   end
 
+  test "a rejected token fails the sync and flags the connection" do
+    Provider::Brex.any_instance.stubs(:get_accounts)
+                  .raises(Provider::Brex::BrexError.new("Unauthorized", :unauthorized, http_status: 401))
+    sync = Sync.create!(syncable: @brex_item)
+
+    sync.perform
+
+    assert sync.reload.failed?, "expected the sync to fail, was #{sync.status}"
+    assert_equal I18n.t("brex_items.syncer.credentials_invalid"), sync.error
+    assert @brex_item.reload.requires_update?
+  end
+
+  # Brex scopes accounts and transactions separately, so a token can list the
+  # accounts and still be refused their transactions.
+  test "a token refused transactions fails the sync and flags the connection" do
+    account = @brex_item.family.accounts.create!(name: "Linked Brex Checking", balance: 0, currency: "USD", accountable: Depository.new)
+    AccountProvider.create!(account: account, provider: brex_accounts(:checking_account))
+    Provider::Brex.any_instance.stubs(:get_accounts).returns(accounts: [])
+    Provider::Brex.any_instance.stubs(:get_cash_transactions)
+                  .raises(Provider::Brex::BrexError.new("Access forbidden", :access_forbidden, http_status: 403))
+    sync = Sync.create!(syncable: @brex_item)
+
+    sync.perform
+
+    assert sync.reload.failed?, "expected the sync to fail, was #{sync.status}"
+    assert_equal I18n.t("brex_items.syncer.credentials_invalid"), sync.error
+    assert @brex_item.reload.requires_update?
+  end
+
   private
+
+    def exception_chain(exception)
+      chain = []
+      while exception
+        chain << exception
+        exception = exception.cause
+      end
+      chain
+    end
 
     def mock_sync(window_start_date:)
       sync = mock("sync")
