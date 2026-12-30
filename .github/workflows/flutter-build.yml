@@ -161,6 +161,8 @@ jobs:
 
   build-ios:
     name: Build iOS IPA
+    # This fork does not ship the iOS app.
+    if: github.repository == 'we-promise/sure'
     runs-on: macos-latest
     timeout-minutes: 45
 
