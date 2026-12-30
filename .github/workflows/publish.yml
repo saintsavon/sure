@@ -49,6 +49,8 @@ permissions:
 jobs:
   prepare:
     name: Resolve canonical release
+    # This fork publishes only when run by hand.
+    if: github.repository == 'we-promise/sure' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: read
