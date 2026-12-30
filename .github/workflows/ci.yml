@@ -4,8 +4,9 @@ on:
   workflow_call:
 
 jobs:
+  # The pinned ruby/setup-ruby action does not support Ubuntu 26.04.
   scan_ruby:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout code
@@ -26,7 +27,7 @@ jobs:
         run: ruby bin/preview_deploy_security_check.rb
 
   scan_js:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout code
@@ -44,7 +45,7 @@ jobs:
         run: bin/importmap audit
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout code
@@ -84,7 +85,7 @@ jobs:
         run: npm run lint
 
   test_unit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
 
     env:
@@ -135,7 +136,7 @@ jobs:
         run: bin/rails test
 
   test_system:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
 
     env:

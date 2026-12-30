@@ -21,6 +21,12 @@ json.external_id transaction.entry.external_id
 json.source transaction.entry.source
 json.classification transaction.entry.classification
 
+# What a client needs to total spending without double counting: the original of
+# a split and a replaced pending entry are both excluded.
+json.kind transaction.kind
+json.excluded transaction.entry.excluded
+json.pending transaction.pending?
+
 # Account information
 json.account do
   json.id transaction.entry.account.id

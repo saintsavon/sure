@@ -82,6 +82,22 @@ class Api::V1::TransactionsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  test "index marks what to leave out of spending totals" do
+    payment = create_transaction_entry("Card payment", kind: "cc_payment")
+    pending = create_transaction_entry("Pending purchase", extra: { "simplefin" => { "pending" => true } })
+    split = create_transaction_entry("Mixed order")
+    split.split!([ { name: "Food", amount: 6, category_id: nil }, { name: "Supplies", amount: 4, category_id: nil } ])
+
+    get api_v1_transactions_url, params: { account_id: @account.id, start_date: Date.current, per_page: 100 }, headers: api_headers(@read_only_api_key)
+
+    assert_response :success
+    rows = JSON.parse(response.body)["transactions"].index_by { |row| row["name"] }
+    assert_equal [ "cc_payment", false, false ], rows["Card payment"].values_at("kind", "excluded", "pending")
+    assert_equal [ "standard", false, true ], rows["Pending purchase"].values_at("kind", "excluded", "pending")
+    assert_equal true, rows["Mixed order"]["excluded"]
+    assert_equal [ false, false ], [ rows["Food"]["excluded"], rows["Supplies"]["excluded"] ]
+  end
+
   test "should filter transactions by account_id" do
     get api_v1_transactions_url, params: { account_id: @account.id }, headers: api_headers(@api_key)
     assert_response :success
@@ -816,6 +832,10 @@ end
   end
 
   private
+
+    def create_transaction_entry(name, **attributes)
+      @account.entries.create!(name: name, date: Date.current, amount: 10, currency: "USD", entryable: Transaction.new(**attributes))
+    end
 
     def api_headers(api_key)
       { "X-Api-Key" => api_key.display_key }
