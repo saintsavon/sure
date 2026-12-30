@@ -39,6 +39,19 @@ class Api::V1::RecurringTransactionsControllerTest < ActionDispatch::Integration
     )
   end
 
+  test "says which account a recurring transfer pays" do
+    card = accounts(:credit_card)
+    @family.recurring_transactions.create!(account: @account, destination_account: card, name: "Card payment", amount: 50, currency: "USD",
+      expected_day_of_month: 5, last_occurrence_date: Date.new(2026, 4, 5), next_expected_date: Date.new(2026, 5, 5), status: "active", manual: true)
+
+    get api_v1_recurring_transactions_url, headers: api_headers(@read_only_api_key)
+
+    assert_response :success
+    rows = JSON.parse(response.body)["recurring_transactions"]
+    assert_equal card.id, rows.find { |row| row["name"] == "Card payment" }["destination_account_id"]
+    assert_nil rows.find { |row| row["id"] == @recurring_transaction.id }.fetch("destination_account_id")
+  end
+
   test "should list recurring transactions" do
     get api_v1_recurring_transactions_url, headers: api_headers(@api_key)
 

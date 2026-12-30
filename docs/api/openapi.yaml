@@ -377,6 +377,11 @@ components:
           - draft
           - disabled
           - pending_deletion
+        balance_date:
+          type: string
+          format: date-time
+          nullable: true
+          description: When the bank last reported this balance
         institution_name:
           type: string
           nullable: true
@@ -1005,6 +1010,23 @@ components:
         updated_at:
           type: string
           format: date-time
+    MerchantImportResult:
+      type: object
+      required:
+      - imported
+      - skipped
+      - merchants
+      properties:
+        imported:
+          type: integer
+          description: Number of merchants successfully created
+        skipped:
+          type: integer
+          description: Number of rows skipped (duplicates or invalid)
+        merchants:
+          type: array
+          items:
+            "$ref": "#/components/schemas/MerchantDetail"
     Tag:
       type: object
       required:
@@ -1361,6 +1383,11 @@ components:
           nullable: true
         manual:
           type: boolean
+        destination_account_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Set when this is a transfer to another account
         expected_amount_min:
           type: string
           nullable: true
@@ -1443,6 +1470,21 @@ components:
           nullable: true
         classification:
           type: string
+        kind:
+          type: string
+          enum:
+          - standard
+          - funds_movement
+          - cc_payment
+          - loan_payment
+          - one_time
+          - investment_contribution
+        excluded:
+          type: boolean
+          description: True for entries left out of totals, including the original
+            of a split and a replaced pending entry
+        pending:
+          type: boolean
         account:
           "$ref": "#/components/schemas/Account"
         category:
@@ -1564,6 +1606,20 @@ components:
           - liability_payment
           - loan_payment
         notes:
+          type: string
+          nullable: true
+        source_fee_amount:
+          type: string
+          nullable: true
+          description: Fee charged to the source account
+        source_fee_currency:
+          type: string
+          nullable: true
+        destination_fee_amount:
+          type: string
+          nullable: true
+          description: Fee deducted from the destination account
+        destination_fee_currency:
           type: string
           nullable: true
         inflow_transaction:
@@ -5723,6 +5779,39 @@ paths:
                 type: array
                 items:
                   "$ref": "#/components/schemas/MerchantDetail"
+    post:
+      summary: Import merchants from CSV
+      tags:
+      - Merchants
+      security:
+      - apiKeyAuth: []
+      parameters: []
+      responses:
+        '201':
+          description: merchants imported
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/MerchantImportResult"
+        '401':
+          description: unauthorized
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+        '422':
+          description: missing file or invalid CSV
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ErrorResponse"
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: file
+        required: true
+        description: 'CSV file with columns: name* (required), color, website_url'
   "/api/v1/merchants/{id}":
     parameters:
     - name: id

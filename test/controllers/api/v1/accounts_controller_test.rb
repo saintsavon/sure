@@ -56,6 +56,20 @@ class Api::V1::AccountsControllerTest < ActionDispatch::IntegrationTest
     api_key_without_read&.destroy
   end
 
+  test "reports when the bank last updated a balance" do
+    account = @user.family.accounts.accessible_by(@user).visible.first
+    item = SimplefinItem.create!(family: @user.family, name: "Bank", access_url: "https://example.com/access")
+    bank_account = item.simplefin_accounts.create!(name: "Checking", account_id: "sf_1", currency: "USD", account_type: "checking", current_balance: 10, balance_date: Time.utc(2027, 1, 4, 9))
+    AccountProvider.create!(account: account, provider: bank_account)
+
+    get "/api/v1/accounts", params: { per_page: 100 }, headers: api_headers(@api_key)
+
+    assert_response :success
+    rows = JSON.parse(response.body)["accounts"].index_by { |row| row["id"] }
+    assert_equal "2027-01-04T09:00:00Z", rows[account.id]["balance_date"]
+    assert rows.values.any? { |row| row.key?("balance_date") && row["balance_date"].nil? }
+  end
+
   test "should return user's family accounts successfully" do
     get "/api/v1/accounts", params: {}, headers: api_headers(@api_key)
 

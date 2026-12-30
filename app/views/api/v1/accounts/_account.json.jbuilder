@@ -16,5 +16,8 @@ json.subtype account.subtype
 json.status account.status
 json.institution_name account.institution_name
 json.institution_domain account.institution_domain
+# When the bank last reported this balance. Null for accounts without a bank date.
+provider_accounts = [ account.simplefin_account, *account.account_providers.map(&:provider) ].compact
+json.balance_date provider_accounts.filter_map { |provider| provider.try(:balance_date) }.max&.iso8601
 json.created_at account.created_at.iso8601
 json.updated_at account.updated_at.iso8601
