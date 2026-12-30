@@ -125,17 +125,78 @@ class Chat < ApplicationRecord
   def ask_assistant_later(message)
     clear_error
     pending = messages.create!(type: "AssistantMessage", content: "", ai_model: message.ai_model, status: :pending)
+    broadcast_pending_status(pending, busy: true) if BackgroundJobHealth.ai_busy?
     AssistantResponseJob.perform_later(message, pending)
   end
 
   def ask_assistant(message, assistant_message: nil)
+    # The assistant can be turned off while a response is still queued. Drop
+    # the pending "Thinking…" bubble rather than calling a provider.
+    unless user.family.assistant_enabled?
+      assistant_message&.destroy
+      return
+    end
+
+    broadcast_pending_status(assistant_message) if assistant_message
     assistant.respond_to(message, assistant_message: assistant_message)
   end
 
-  # Minimum age before the server will treat a still-pending response as
-  # undelivered. The browser watchdog waits longer (default 90s) before it even
-  # asks, but the client clock is untrusted, so the server enforces its own floor.
-  UNDELIVERED_RESPONSE_TIMEOUT = 60.seconds
+  # Not broadcast_update: it adds `chat` to the locals and drops a nil bubble.
+  def hold_reservation
+    Turbo::StreamsChannel.broadcast_update_to self, targets: ChatReservation::TARGETS, partial: "chats/reservation",
+                                              locals: { bubble: ChatReservation.bubble(ChatReservation.hold!) }
+  rescue => e
+    Rails.logger.warn("ChatReservation hold failed: #{e.class}: #{e.message}")
+  end
+
+  # The pending bubble says "busy" while the response waits behind another AI
+  # job, and "Thinking" once its job starts.
+  def broadcast_pending_status(assistant_message, busy: false)
+    broadcast_update target: ActionView::RecordIdentifier.dom_id(assistant_message, :status),
+                     html: I18n.t(busy ? "chats.ai_busy" : "chats.thinking")
+  end
+
+  # How long a pending "Thinking…" bubble may wait before the browser watchdog
+  # reports it as undelivered. Configurable because a local model on slow
+  # hardware can legitimately take minutes to produce its first token, and the
+  # custom OpenAI-compatible provider path is non-streaming — so nothing renders
+  # until the whole generation finishes.
+  DEFAULT_RESPONSE_TIMEOUT = 90.seconds
+
+  # Floor on the configured value. Below this the watchdog would fire during
+  # normal cloud-model latency and kill healthy responses.
+  MIN_RESPONSE_TIMEOUT = 30.seconds
+
+  # How far *below* the client timeout the server's own floor sits, so a client
+  # whose clock runs modestly ahead is not refused on its first report. This is
+  # only an optimisation to keep retries rare: correctness for arbitrary skew
+  # comes from `MessagesController#report_timeout` answering non-OK when it
+  # declines, which leaves the watchdog free to try again on its next tick.
+  SERVER_TIMEOUT_GRACE = 10.seconds
+
+  class << self
+    # Client-side watchdog timeout. Precedence: ENV > Setting > default, with
+    # non-positive values treated as unset (a 0-second timeout is never meant).
+    def response_timeout
+      configured = ENV["AI_RESPONSE_TIMEOUT"].to_s.strip.to_i
+      configured = Setting.ai_response_timeout.to_i unless configured.positive?
+      return DEFAULT_RESPONSE_TIMEOUT unless configured.positive?
+
+      [ configured.seconds, MIN_RESPONSE_TIMEOUT ].max
+    end
+
+    # Same value in milliseconds, for the Stimulus `responseTimeout` value.
+    def response_timeout_ms
+      response_timeout.to_i * 1000
+    end
+
+    # Minimum age before the server will treat a still-pending response as
+    # undelivered. The client clock is untrusted, so the server enforces its own
+    # floor — kept just under the client's so a genuine report is never refused.
+    def undelivered_response_timeout
+      response_timeout - SERVER_TIMEOUT_GRACE
+    end
+  end
 
   # Handles the case where an assistant response was never delivered — the
   # background worker never ran `AssistantResponseJob` (or it died before it
@@ -152,7 +213,7 @@ class Chat < ApplicationRecord
 
     resolved = assistant_message.with_lock do
       next false unless assistant_message.pending?
-      next false if assistant_message.created_at > UNDELIVERED_RESPONSE_TIMEOUT.ago
+      next false if assistant_message.created_at > self.class.undelivered_response_timeout.ago
 
       if assistant_message.content.blank?
         assistant_message.destroy!
@@ -187,7 +248,7 @@ class Chat < ApplicationRecord
       DebugLogEntry.capture(
         category: "assistant",
         level: "error",
-        message: "Assistant response not delivered — background worker likely down or not polling the high_priority queue",
+        message: "Assistant response not delivered — background worker likely down or not polling the AI queues",
         source: "chat.delivery_timeout",
         metadata: {
           chat_id: id,

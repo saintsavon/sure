@@ -14,41 +14,31 @@ class Balance::MaterializerTest < ActiveSupport::TestCase
     )
   end
 
+  # A sync and a lot edit's restatement both take the account row lock before
+  # writing holdings, so they cannot deadlock on each other's rows.
+  test "materializing takes the account row lock before writing holdings" do
+    order = sequence("materialize")
+    Account.any_instance.expects(:lock!).in_sequence(order).returns(true)
+    Holding::Materializer.any_instance.expects(:materialize_holdings).in_sequence(order).returns([])
+
+    Balance::Materializer.new(@account, strategy: :forward).materialize_balances
+  end
+
   test "syncs balances" do
     Holding::Materializer.any_instance.expects(:materialize_holdings).returns([]).once
 
     expected_balances = [
-      Balance.new(
-        date: 1.day.ago.to_date,
-        balance: 1000,
-        cash_balance: 1000,
-        currency: "USD",
-        start_cash_balance: 500,
-        start_non_cash_balance: 0,
-        cash_inflows: 500,
-        cash_outflows: 0,
-        non_cash_inflows: 0,
-        non_cash_outflows: 0,
-        net_market_flows: 0,
-        cash_adjustments: 0,
-        non_cash_adjustments: 0,
-        flows_factor: 1
+      Balance::BalanceData.new(
+        account: @account, date: 1.day.ago.to_date, balance: 1000, cash_balance: 1000, currency: "USD",
+        start_cash_balance: 500, start_non_cash_balance: 0, cash_inflows: 500,
+        cash_outflows: 0, non_cash_inflows: 0, non_cash_outflows: 0,
+        net_market_flows: 0, cash_adjustments: 0, non_cash_adjustments: 0, flows_factor: 1
       ),
-      Balance.new(
-        date: Date.current,
-        balance: 1000,
-        cash_balance: 1000,
-        currency: "USD",
-        start_cash_balance: 1000,
-        start_non_cash_balance: 0,
-        cash_inflows: 0,
-        cash_outflows: 0,
-        non_cash_inflows: 0,
-        non_cash_outflows: 0,
-        net_market_flows: 0,
-        cash_adjustments: 0,
-        non_cash_adjustments: 0,
-        flows_factor: 1
+      Balance::BalanceData.new(
+        account: @account, date: Date.current, balance: 1000, cash_balance: 1000, currency: "USD",
+        start_cash_balance: 1000, start_non_cash_balance: 0, cash_inflows: 0,
+        cash_outflows: 0, non_cash_inflows: 0, non_cash_outflows: 0,
+        net_market_flows: 0, cash_adjustments: 0, non_cash_adjustments: 0, flows_factor: 1
       )
     ]
 
@@ -77,21 +67,11 @@ class Balance::MaterializerTest < ActiveSupport::TestCase
 
     # Calculator returns only the window being recalculated (2.days.ago).
     recalculated = [
-      Balance.new(
-        date: 2.days.ago.to_date,
-        balance: 15000,
-        cash_balance: 15000,
-        currency: "USD",
-        start_cash_balance: 12000,
-        start_non_cash_balance: 0,
-        cash_inflows: 3000,
-        cash_outflows: 0,
-        non_cash_inflows: 0,
-        non_cash_outflows: 0,
-        net_market_flows: 0,
-        cash_adjustments: 0,
-        non_cash_adjustments: 0,
-        flows_factor: 1
+      Balance::BalanceData.new(
+        account: @account, date: 2.days.ago.to_date, balance: 15000, cash_balance: 15000, currency: "USD",
+        start_cash_balance: 12000, start_non_cash_balance: 0, cash_inflows: 3000,
+        cash_outflows: 0, non_cash_inflows: 0, non_cash_outflows: 0,
+        net_market_flows: 0, cash_adjustments: 0, non_cash_adjustments: 0, flows_factor: 1
       )
     ]
 
@@ -116,6 +96,19 @@ class Balance::MaterializerTest < ActiveSupport::TestCase
       "Recalculated balance for 2.days.ago should be persisted"
   end
 
+  # Regression: account.balance must never surface a future-dated balance row,
+  # even if one exists in the table (e.g. left behind by a race between
+  # overlapping syncs). purge_stale_balances is the primary defense, but
+  # update_account_info must not rely on it exclusively -- see Entry#scheduled?.
+  test "update_account_info ignores future-dated balance rows even if one exists" do
+    create_balance(account: @account, date: Date.current, balance: 20000)
+    create_balance(account: @account, date: 3.days.from_now.to_date, balance: 99000)
+
+    Balance::Materializer.new(@account, strategy: :forward).send(:update_account_info)
+
+    assert_equal 20000, @account.reload.balance
+  end
+
   # Regression: a prior full sync materializes balances for entries dated BEFORE
   # the opening anchor; a later incremental sync (window after the anchor) must
   # preserve them. The purge lower bound uses calculation_start_date — the same
@@ -136,7 +129,8 @@ class Balance::MaterializerTest < ActiveSupport::TestCase
     preserved_mid = create_balance(account: @account, date: 6.days.ago.to_date, balance: 4000)
 
     recalculated = [
-      Balance.new(
+      Balance::BalanceData.new(
+        account: @account,
         date: 2.days.ago.to_date, balance: 15000, cash_balance: 15000, currency: "USD",
         start_cash_balance: 12000, start_non_cash_balance: 0,
         cash_inflows: 3000, cash_outflows: 0, non_cash_inflows: 0, non_cash_outflows: 0,
@@ -202,53 +196,23 @@ class Balance::MaterializerTest < ActiveSupport::TestCase
 
     # Calculator will return balances for only these dates
     expected_balances = [
-      Balance.new(
-        date: 2.days.ago.to_date,
-        balance: 10000,
-        cash_balance: 10000,
-        currency: "USD",
-        start_cash_balance: 10000,
-        start_non_cash_balance: 0,
-        cash_inflows: 0,
-        cash_outflows: 0,
-        non_cash_inflows: 0,
-        non_cash_outflows: 0,
-        net_market_flows: 0,
-        cash_adjustments: 0,
-        non_cash_adjustments: 0,
-        flows_factor: 1
+      Balance::BalanceData.new(
+        account: @account, date: 2.days.ago.to_date, balance: 10000, cash_balance: 10000, currency: "USD",
+        start_cash_balance: 10000, start_non_cash_balance: 0, cash_inflows: 0,
+        cash_outflows: 0, non_cash_inflows: 0, non_cash_outflows: 0,
+        net_market_flows: 0, cash_adjustments: 0, non_cash_adjustments: 0, flows_factor: 1
       ),
-      Balance.new(
-        date: 1.day.ago.to_date,
-        balance: 1000,
-        cash_balance: 1000,
-        currency: "USD",
-        start_cash_balance: 10000,
-        start_non_cash_balance: 0,
-        cash_inflows: 0,
-        cash_outflows: 9000,
-        non_cash_inflows: 0,
-        non_cash_outflows: 0,
-        net_market_flows: 0,
-        cash_adjustments: 0,
-        non_cash_adjustments: 0,
-        flows_factor: 1
+      Balance::BalanceData.new(
+        account: @account, date: 1.day.ago.to_date, balance: 1000, cash_balance: 1000, currency: "USD",
+        start_cash_balance: 10000, start_non_cash_balance: 0, cash_inflows: 0,
+        cash_outflows: 9000, non_cash_inflows: 0, non_cash_outflows: 0,
+        net_market_flows: 0, cash_adjustments: 0, non_cash_adjustments: 0, flows_factor: 1
       ),
-      Balance.new(
-        date: Date.current,
-        balance: 1000,
-        cash_balance: 1000,
-        currency: "USD",
-        start_cash_balance: 1000,
-        start_non_cash_balance: 0,
-        cash_inflows: 0,
-        cash_outflows: 0,
-        non_cash_inflows: 0,
-        non_cash_outflows: 0,
-        net_market_flows: 0,
-        cash_adjustments: 0,
-        non_cash_adjustments: 0,
-        flows_factor: 1
+      Balance::BalanceData.new(
+        account: @account, date: Date.current, balance: 1000, cash_balance: 1000, currency: "USD",
+        start_cash_balance: 1000, start_non_cash_balance: 0, cash_inflows: 0,
+        cash_outflows: 0, non_cash_inflows: 0, non_cash_outflows: 0,
+        net_market_flows: 0, cash_adjustments: 0, non_cash_adjustments: 0, flows_factor: 1
       )
     ]
 

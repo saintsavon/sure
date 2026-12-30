@@ -5,7 +5,9 @@ export default class extends Controller {
   static values = {
     // How long a pending "Thinking…" bubble may wait before we assume the
     // background worker never delivered a response. Generous so slow models or
-    // tool calls don't trip it.
+    // tool calls don't trip it. Set from the server (`Chat.response_timeout_ms`)
+    // so self-hosters running local models can raise it; this default only
+    // applies if the value is missing from the markup.
     responseTimeout: { type: Number, default: 90000 },
     // How often to re-check pending bubbles.
     pollInterval: { type: Number, default: 5000 },
@@ -15,6 +17,8 @@ export default class extends Controller {
     this.reportedUrls = new Set();
     this.inFlightUrls = new Set();
     this.#configureAutoScroll();
+    // Grow the box to fit a prefilled message (e.g. "Dig in with AI").
+    if (this.hasInputTarget) this.autoResize();
     this.#updateSubmitState();
     this.#startUndeliveredWatchdog();
   }
@@ -30,13 +34,19 @@ export default class extends Controller {
 
   autoResize() {
     const input = this.inputTarget;
-    const lineHeight = 20; // text-sm line-height (14px * 1.429 ≈ 20px)
-    const maxLines = 3; // 3 lines = 60px total
+    const style = getComputedStyle(input);
+    const lineHeight = Number.parseFloat(style.lineHeight) || 20; // text-sm: 20px
+    const maxLines = 3;
+    // scrollHeight includes the vertical padding, so the cap must too, or the
+    // box stops growing short of three lines and scrolls early.
+    const maxHeight =
+      lineHeight * maxLines +
+      Number.parseFloat(style.paddingTop) +
+      Number.parseFloat(style.paddingBottom);
 
     input.style.height = "auto";
-    input.style.height = `${Math.min(input.scrollHeight, lineHeight * maxLines)}px`;
-    input.style.overflowY =
-      input.scrollHeight > lineHeight * maxLines ? "auto" : "hidden";
+    input.style.height = `${Math.min(input.scrollHeight, maxHeight)}px`;
+    input.style.overflowY = input.scrollHeight > maxHeight ? "auto" : "hidden";
 
     this.#updateSubmitState();
   }
