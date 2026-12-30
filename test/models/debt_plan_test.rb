@@ -48,6 +48,7 @@ class DebtPlanTest < ActiveSupport::TestCase
   end
 
   test "cash guidance counts checking bills but not spending charged to a payoff card" do
+    travel_to Date.new(2026, 10, 14)
     @user.family.recurring_transactions.delete_all
     @plan.update!(cash_account_ids: [ accounts(:depository).id ], cash_float: 1000,
       payday_anchor_on: Date.new(2026, 10, 9), payday_cadence: "biweekly")
@@ -63,6 +64,7 @@ class DebtPlanTest < ActiveSupport::TestCase
   end
 
   test "cash guidance reserves scheduled debt transfers without counting the minimum twice" do
+    travel_to Date.new(2026, 10, 14)
     @user.family.recurring_transactions.delete_all
     @plan.update!(cash_account_ids: [ accounts(:depository).id ], cash_float: 1000,
       payday_anchor_on: Date.new(2026, 10, 9), payday_cadence: "biweekly")
@@ -150,5 +152,41 @@ class DebtPlanTest < ActiveSupport::TestCase
 
     @plan.discord_webhook_url = "https://discord.com/api/webhooks/123/secret"
     assert @plan.valid?
+  end
+
+  test "accounts and goals in a plan can still be deleted" do
+    account = accounts(:credit_card)
+    goal = @user.family.goals.first
+    @plan.update_columns(emergency_fund_goal_id: goal.id)
+    event = @plan.debt_plan_events.create!(kind: "debt_defeated", key: "test", occurred_on: Date.current, account: account)
+
+    account.destroy!
+    goal.destroy!
+
+    assert_not @plan.debt_plan_entries.exists?(account_id: account.id)
+    assert_nil event.reload.account_id
+    assert_nil @plan.reload.emergency_fund_goal_id
+  end
+
+  test "reaching an emergency goal is recorded" do
+    goal = @user.family.goals.first
+    @plan.update_columns(emergency_fund_goal_id: goal.id)
+    Goal.any_instance.stubs(:current_balance).returns(goal.target_amount)
+
+    DebtPlan::Achievements.new(@plan.reload, user: @user).refresh!
+
+    assert @plan.debt_plan_events.exists?(key: "emergency_fund:100")
+  end
+
+  test "cash guidance skips a bill that was already paid" do
+    @user.family.recurring_transactions.delete_all
+    @plan.update!(cash_account_ids: [ accounts(:depository).id ], payday_anchor_on: Date.current + 14, payday_cadence: "monthly")
+    bill = RecurringTransaction.create!(family: @user.family, account: accounts(:depository), name: "Rent", amount: 300,
+      currency: "USD", expected_day_of_month: (Date.current + 5).day, last_occurrence_date: Date.current + 5 - 1.month,
+      next_expected_date: Date.current + 5, status: "active", manual: true)
+    assert_equal 300, DebtPlan::NextMove.new(@plan, user: @user).committed
+
+    bill.recurring_occurrences.where(due_on: ..Date.current + 14).update_all(status: "paid", closed_at: Time.current, closed_source: "user")
+    assert_equal 0, DebtPlan::NextMove.new(@plan, user: @user).committed
   end
 end
