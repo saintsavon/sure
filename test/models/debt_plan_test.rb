@@ -139,11 +139,24 @@ class DebtPlanTest < ActiveSupport::TestCase
   end
 
   test "tracks the liability inflow leg of a card payment" do
+    Transfer.delete_all
     card_entry = @plan.debt_plan_entries.find_by!(account: accounts(:credit_card))
     create_transfer(from_account: accounts(:depository), to_account: accounts(:credit_card), amount: 75)
 
     tracker = DebtPlan::Tracker.new(@plan, user: @user)
     assert_equal 75, tracker.payments(card_entry)
+  end
+
+  test "counts an auto-matched card payment nobody has confirmed" do
+    Transfer.delete_all
+    card_entry = @plan.debt_plan_entries.find_by!(account: accounts(:credit_card))
+    outflow = create_transaction(account: accounts(:depository), amount: 75)
+    inflow = create_transaction(account: accounts(:credit_card), amount: -75)
+    create_transaction(account: accounts(:credit_card), amount: -20)
+    Transfer.create!(inflow_transaction: inflow.entryable, outflow_transaction: outflow.entryable, status: "pending")
+
+    assert_equal "standard", inflow.entryable.reload.kind
+    assert_equal 75, DebtPlan::Tracker.new(@plan, user: @user).payments(card_entry)
   end
 
   test "webhook URL is limited to Discord" do
